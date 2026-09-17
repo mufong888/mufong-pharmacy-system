@@ -31,6 +31,22 @@ type MonthlyPrescriptionRow = {
   note?: string | null;
 };
 
+type PosSalesLineRow = {
+  sale_date: string;
+  subtotal: number | string | null;
+  gross_profit: number | string | null;
+};
+
+type WeekdaySummary = {
+  weekday: number;
+  label: string;
+  businessDays: number;
+  revenue: number;
+  grossProfit: number;
+};
+
+const WEEKDAY_LABELS = ["週一", "週二", "週三", "週四", "週五", "週六", "週日"];
+
 function formatCurrency(value: number) {
   return new Intl.NumberFormat("zh-TW", {
     style: "currency",
@@ -101,6 +117,9 @@ function buildPrescriptionMap(rows: MonthlyPrescriptionRow[]) {
 export default function TrendsPage() {
   const [rows, setRows] = useState<MonthlySalesSummaryRow[]>([]);
   const [loading, setLoading] = useState(true);
+  const [weekdayRows, setWeekdayRows] = useState<WeekdaySummary[]>([]);
+  const [weekdayLoading, setWeekdayLoading] = useState(false);
+  const [weekdayError, setWeekdayError] = useState("");
 
   const [selectedYear, setSelectedYear] = useState<number>(new Date().getFullYear());
   const [selectedMonth, setSelectedMonth] = useState<number>(new Date().getMonth() + 1);
@@ -108,6 +127,11 @@ export default function TrendsPage() {
   useEffect(() => {
     fetchMonthlySalesSummary();
   }, []);
+
+  useEffect(() => {
+    if (!rows.length) return;
+    fetchWeekdaySummary(selectedYear, selectedMonth);
+  }, [rows.length, selectedYear, selectedMonth]);
 
   async function fetchMonthlySalesSummary() {
     setLoading(true);
@@ -174,6 +198,68 @@ export default function TrendsPage() {
     }
 
     setLoading(false);
+  }
+
+  async function fetchWeekdaySummary(year: number, month: number) {
+    setWeekdayLoading(true);
+    setWeekdayError("");
+
+    const startDate = `${year}-${String(month).padStart(2, "0")}-01`;
+    const nextMonth = new Date(Date.UTC(year, month, 1));
+    const endDate = nextMonth.toISOString().slice(0, 10);
+    const pageSize = 1000;
+    const salesLines: PosSalesLineRow[] = [];
+
+    for (let from = 0; ; from += pageSize) {
+      const { data, error } = await supabase
+        .from("pos_sales_lines")
+        .select("sale_date, subtotal, gross_profit")
+        .eq("line_type", "sale")
+        .gte("sale_date", startDate)
+        .lt("sale_date", endDate)
+        .order("sale_date", { ascending: true })
+        .range(from, from + pageSize - 1);
+
+      if (error) {
+        console.error("讀取 pos_sales_lines 失敗：", error);
+        setWeekdayRows([]);
+        setWeekdayError("星期別資料讀取失敗，請稍後再試。");
+        setWeekdayLoading(false);
+        return;
+      }
+
+      const page = (data || []) as PosSalesLineRow[];
+      salesLines.push(...page);
+      if (page.length < pageSize) break;
+    }
+
+    const summaries = WEEKDAY_LABELS.map((label, weekday) => ({
+      weekday,
+      label,
+      businessDays: 0,
+      revenue: 0,
+      grossProfit: 0,
+    }));
+    const datesByWeekday = WEEKDAY_LABELS.map(() => new Set<string>());
+
+    salesLines.forEach((line) => {
+      if (!line.sale_date) return;
+
+      // sale_date 是純日期，使用 UTC 解析可避免瀏覽器時區造成星期偏移。
+      const nativeDay = new Date(`${line.sale_date.slice(0, 10)}T00:00:00Z`).getUTCDay();
+      const weekday = (nativeDay + 6) % 7;
+
+      summaries[weekday].revenue += Number(line.subtotal || 0);
+      summaries[weekday].grossProfit += Number(line.gross_profit || 0);
+      datesByWeekday[weekday].add(line.sale_date.slice(0, 10));
+    });
+
+    summaries.forEach((summary, index) => {
+      summary.businessDays = datesByWeekday[index].size;
+    });
+
+    setWeekdayRows(summaries);
+    setWeekdayLoading(false);
   }
 
   const allYears = useMemo(() => {
@@ -544,6 +630,74 @@ export default function TrendsPage() {
           compare1Color="#607d8b"
           compare2Color="#607d8b"
         />
+      </div>
+
+      <div
+        style={{
+          background: "#ffffff",
+          border: "1px solid #d8ece8",
+          borderRadius: "16px",
+          padding: "18px",
+          marginBottom: "20px",
+          overflowX: "auto",
+        }}
+      >
+        <h2 style={{ margin: "0 0 6px 0", fontSize: "20px", color: "#2f3e3e" }}>
+          {selectedYear} 年 {String(selectedMonth).padStart(2, "0")} 月星期別營運分析
+        </h2>
+        <p style={{ margin: "0 0 14px 0", color: "#6a7a7a", fontSize: "13px" }}>
+          依每日商品明細彙總，只計入一般銷售（不含贈品與點數列）；日均數字以實際有銷售紀錄的天數計算。
+        </p>
+
+        {weekdayLoading ? (
+          <div style={{ padding: "18px 0", color: "#6a7a7a" }}>星期別資料載入中...</div>
+        ) : weekdayError ? (
+          <div style={{ padding: "18px 0", color: "#c62828" }}>{weekdayError}</div>
+        ) : (
+          <table
+            style={{
+              width: "100%",
+              borderCollapse: "collapse",
+              fontSize: "14px",
+              minWidth: "920px",
+            }}
+          >
+            <thead>
+              <tr style={{ background: "#f3fbf9", color: "#415252" }}>
+                <th style={thStyle}>星期</th>
+                <th style={thStyle}>營業天數</th>
+                <th style={thStyle}>營業額</th>
+                <th style={thStyle}>日均營業額</th>
+                <th style={thStyle}>毛利額</th>
+                <th style={thStyle}>日均毛利</th>
+                <th style={thStyle}>毛利率</th>
+              </tr>
+            </thead>
+            <tbody>
+              {weekdayRows.map((row) => {
+                const avgRevenue = row.businessDays ? row.revenue / row.businessDays : 0;
+                const avgGrossProfit = row.businessDays
+                  ? row.grossProfit / row.businessDays
+                  : 0;
+                const grossMargin = row.revenue
+                  ? (row.grossProfit / row.revenue) * 100
+                  : 0;
+
+                return (
+                  <tr key={row.weekday} style={{ borderTop: "1px solid #edf4f2" }}>
+                    <td style={{ ...tdStyle, fontWeight: 700 }}>{row.label}</td>
+                    <td style={tdStyle}>{formatNumber(row.businessDays)} 天</td>
+                    <td style={tdStyle}>{formatCurrency(row.revenue)}</td>
+                    <td style={tdStyle}>{formatCurrency(avgRevenue)}</td>
+                    <td style={tdStyle}>{formatCurrency(row.grossProfit)}</td>
+                    <td style={tdStyle}>{formatCurrency(avgGrossProfit)}</td>
+                    <td style={tdStyle}>{grossMargin.toFixed(1)}%</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
       </div>
 
       <div
