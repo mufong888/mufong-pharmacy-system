@@ -70,7 +70,12 @@ export default function RootLayout({
                 </Link>
               </li>
 
-              
+              <li>
+                <Link href="/nhi-drug-price" style={linkStyle}>
+                  💊 健保藥價管理
+                </Link>
+              </li>
+
             </ul>
           </aside>
 
